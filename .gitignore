@@ -17,3 +17,22 @@ src/server/tasks/card_game/result
 .dockerfile
 .dockerfile-cache
 analysis
+
+# === Custom additions for collaboration ===
+# Virtual environment
+venv/
+
+# Large data files (Freebase)
+*.csv
+*.nt
+freebase_sample_head_*.csv
+freebase_sample_head_*.nt
+
+# Virtuoso database files
+virtuoso_db/
+virtuoso_load/
+virtuoso_db;C/
+virtuoso_load;C/
+
+# Sensitive config (if any API keys)
+# configs/agents/openai-chat.yaml

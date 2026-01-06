@@ -1,0 +1,22 @@
+module: src.client.agents.HTTPAgent
+parameters:
+  name: <% NAME %>
+  url: "http://165.132.80.39:8001/model-inference"
+  headers:
+    Content-Type: application/json
+
+  body:
+    user_id: "demo-user"
+    session_id: "working-agent-session"
+    model:
+      model: "google/gemma-3-27b-it"
+      use_model_server: true
+    invoke_kwargs:
+      temperature: 0.1
+      max_new_tokens: 256
+
+  prompter:
+    name: prompt_string
+
+  return_format: "{response[completion]}"
+

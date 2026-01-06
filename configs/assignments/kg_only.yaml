@@ -1,0 +1,26 @@
+definition:
+  task:
+    overwrite:
+      module: src.client.TaskClient
+      parameters:
+        controller_address: "http://localhost:5000/api"
+    import: ../tasks/task_assembly.yaml
+
+  agent:
+    import:
+      - ../agents/api_agents.yaml
+      - ../agents/fs_agent.yaml
+
+concurrency:
+  task:
+    kg-std: 1
+  agent:
+    http_llm: 1
+
+assignments:
+  - agent:
+      - http_llm
+    task:
+      - kg-std
+
+output: "outputs/{TIMESTAMP}"
