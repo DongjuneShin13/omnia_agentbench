@@ -1,7 +1,8 @@
 module: src.client.agents.HTTPAgent
 parameters:
   name: <% NAME %>
-  url: "http://165.132.80.39:8001/model-inference"
+  # ⚠️ Replace with your LLM server URL
+  url: "<YOUR_LLM_SERVER_URL>/model-inference"
   headers:
     Content-Type: application/json
 
@@ -9,7 +10,8 @@ parameters:
     user_id: "demo-user"
     session_id: "working-agent-session"
     model:
-      model: "google/gemma-3-27b-it"
+      # ⚠️ Replace with your model name (e.g., "meta-llama/Llama-3.1-8B-Instruct", "google/gemma-3-27b-it")
+      model: "<YOUR_MODEL_NAME>"
       use_model_server: true
     invoke_kwargs:
       temperature: 0.1
