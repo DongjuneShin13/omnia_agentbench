@@ -1,10 +1,13 @@
 import sys
+import json
+import re
 from typing import List, Tuple, Dict, Any
 
 from src.server.task import Task, Session
 from src.typings import TaskSampleExecutionResult, TaskOutput, SampleIndex, AgentOutputStatus, SampleStatus
 from .api import *
 from .utils.sparql_executer import SparqlExecuter
+from .parsers import ParserFactory
 
 INSTRUCTIONS = """
 You are an agent that answers questions based on the knowledge stored in a knowledge base. To achieve this, you can use the following tools to query the KB.
@@ -69,16 +72,19 @@ Final Answer: #3"""]
 
 
 class KnowledgeGraph(Task):
-    def __init__(self, data_file, sparql_url=None, round=15, **configs):
+    def __init__(self, data_file, sparql_url=None, round=15, parser_type="mixed", **configs):
         super().__init__(**configs)
         self.round = round
         self.data_fn = data_file
         self.sparql_executor = SparqlExecuter(sparql_url)
+        
+        # 파서 초기화
+        self.parser = ParserFactory.create_parser(parser_type)
 
         self.data: List[Tuple[dict, set]] = []
         self.inputs: List[dict] = []
         self.targets: List[set] = []
-        with open(self.data_fn, "r") as f:
+        with open(self.data_fn, "r", encoding='utf-8') as f:
             data_object = json.load(f)
         for item in data_object:
             answer = item.pop("answer")
@@ -180,6 +186,10 @@ class KnowledgeGraph(Task):
                         "content": "A new question: " + question + "\nEntities: " + f"[{', '.join([entity for entity in entities])}]"})
 
         finish_reason = SampleStatus.COMPLETED
+        # 액션 반복 방지를 위한 최근 액션 히스토리 (최근 5개 추적)
+        recent_actions = []
+        MAX_RECENT_ACTIONS = 5
+        
         for i in range(self.round):
             message = await session.action()
             if message.status == AgentOutputStatus.AGENT_CONTEXT_LIMIT:
@@ -202,55 +212,70 @@ class KnowledgeGraph(Task):
                 answer = final_execute(answer_variable, self.sparql_executor)
                 break
             else:
-                lines = message.split("\n")
-                find_action = False
-                for line in lines:
-                    execution_message = "Function is not executed!"
-                    if re.match(r"Action.*?:", line):
-                        find_action = True
-                        function_names = re.findall(r'(\w+)\(', line)
-                        function_executed = False
-                        for function_name in function_names:
-                            try:
-                                func = getattr(sys.modules[__name__], function_name)
-                                matches = re.findall(r'{}\((.+?)\)'.format(function_name), line)
-                                arguments = re.split(r'\s*,\s*', matches[0])
-                                ori_arguments = [argument for argument in arguments]
-                                for i, argument in enumerate(arguments):
-                                    argument = argument.replace("variable ", "")
-                                    argument = argument.replace("Variable ", "")
+                # 파서를 사용하여 action 파싱
+                parsed_action = self.parser.parse(message)
+                find_action = parsed_action is not None
+                
+                if find_action:
+                    function_name = parsed_action.function_name
+                    arguments = parsed_action.arguments
+                    ori_arguments = [argument for argument in arguments]
+                    action_signature = f"{function_name}({', '.join(ori_arguments)})"
+                    
+                    # 액션 반복 체크
+                    is_repeated = action_signature in recent_actions
+                    if is_repeated:
+                        # 반복된 액션에 대해 경고 메시지 추가
+                        execution_message = f"Warning: You just executed {action_signature} again. This action was already executed recently. Please try a different approach or check if you need to use a different variable or relation."
+                        session.inject({"role": "user", "content": execution_message})
+                        # 반복된 액션은 실행하지 않고 다음 라운드로
+                        continue
+                    
+                    function_executed = False
+                    
+                    try:
+                        func = getattr(sys.modules[__name__], function_name)
+                        
+                        # 인자 처리
+                        for i, argument in enumerate(arguments):
+                            argument = argument.replace("variable ", "")
+                            argument = argument.replace("Variable ", "")
+                            argument = argument.strip()
 
-                                    if argument.startswith("#"):
-                                        # replace the variable with the actual value
-                                        arguments[i] = variables_list[int(argument[1:])]
-                                    elif argument in entities:
-                                        arguments[i] = entities[argument]
-                                arguments.append(self.sparql_executor)  # add the sparql executor as the last argument
-                                execution, execution_message = func(*arguments)
-                                actions.append(f"{function_name}({', '.join(ori_arguments)})")
-                                if "##" in execution_message:
-                                    # the execution message contains a variable
-                                    execution_message = execution_message.replace("##", f"#{len(variables_list)}")
-                                    variables_list.append(execution)
-                                session.inject({"role": "user", "content": execution_message})
-                                function_executed = True
-                                break  # at most one function is executed in one turn
-                            except Exception as e:
-                                try:
-                                    if function_name != "intersection":
-                                        execution_message = f"{function_name}({', '.join(ori_arguments)}) cannot be executed. You may make a mistake and need to fix it."
-                                    else:
-                                        execution_message = f"{function_name}({', '.join(ori_arguments)}) cannot be executed. The two variables are not of the same type. You may further explore them by call get_relations"
-                                except UnboundLocalError:
-                                    execution_message = f"I may make a syntax error when calling {function_name} (e.g., unmatched parenthesis). I need to fix it and reuse the tool"
-
-                                continue
-
+                            if argument.startswith("#"):
+                                # replace the variable with the actual value
+                                arguments[i] = variables_list[int(argument[1:])]
+                            elif argument in entities:
+                                arguments[i] = entities[argument]
+                        
+                        arguments.append(self.sparql_executor)  # add the sparql executor as the last argument
+                        execution, execution_message = func(*arguments)
+                        actions.append(action_signature)
+                        
+                        # 액션 히스토리에 추가 (최근 N개만 유지)
+                        recent_actions.append(action_signature)
+                        if len(recent_actions) > MAX_RECENT_ACTIONS:
+                            recent_actions.pop(0)
+                        
+                        if "##" in execution_message:
+                            # the execution message contains a variable
+                            execution_message = execution_message.replace("##", f"#{len(variables_list)}")
+                            variables_list.append(execution)
+                        
+                        session.inject({"role": "user", "content": execution_message})
+                        function_executed = True
+                    except Exception as e:
+                        try:
+                            if function_name != "intersection":
+                                execution_message = f"{function_name}({', '.join(ori_arguments)}) cannot be executed. You may make a mistake and need to fix it."
+                            else:
+                                execution_message = f"{function_name}({', '.join(ori_arguments)}) cannot be executed. The two variables are not of the same type. You may further explore them by call get_relations"
+                        except UnboundLocalError:
+                            execution_message = f"I may make a syntax error when calling {function_name} (e.g., unmatched parenthesis). I need to fix it and reuse the tool"
+                        
                         if not function_executed:
                             session.inject({"role": "user", "content": execution_message})
-
-                        break  # should at most be one line starts with Action
-
+                
                 if not find_action:  # only for ChatGLM-130B to make sure the conversation alternates properly
                     session.inject(
                         {"role": "user", "content": "No executable function found! Need to recheck the action."})

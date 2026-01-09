@@ -190,23 +190,34 @@ class HTTPAgent(AgentClient):
             try:
                 body = self.body.copy()
                 body.update(self._handle_history(history))
+                
+                # 디버깅: 요청 정보 출력
+                print(f"\n[DEBUG] Request URL: {self.url}")
+                print(f"[DEBUG] Request Body (first 1000 chars): {str(body)[:1000]}")
+                
                 with no_ssl_verification():
                     resp = requests.post(
                         self.url, json=body, headers=self.headers, proxies=self.proxies, timeout=120
                     )
-                # print(resp.status_code, resp.text)
+                
+                # 디버깅: 응답 정보 출력
+                print(f"[DEBUG] Response Status Code: {resp.status_code}")
+                print(f"[DEBUG] Response Text (first 2000 chars): {resp.text[:2000]}")
+                
                 if resp.status_code != 200:
-                    # print(resp.text)
                     if check_context_limit(resp.text):
                         raise AgentContextLimitException(resp.text)
                     else:
-                        raise Exception(
-                            f"Invalid status code {resp.status_code}:\n\n{resp.text}"
-                        )
+                        error_msg = f"Invalid status code {resp.status_code}:\n\n{resp.text}"
+                        print(f"[ERROR] {error_msg}")
+                        raise Exception(error_msg)
             except AgentClientException as e:
+                print(f"[ERROR] AgentClientException: {e}")
                 raise e
             except Exception as e:
-                print("Warning: ", e)
+                print(f"[WARNING] Exception (retry {_+1}/3): {e}")
+                if _ == 2:  # 마지막 시도에서도 실패하면 상세 에러 출력
+                    print(f"[ERROR] Final failure after 3 retries. Last error: {e}")
                 pass
             else:
                 resp = resp.json()

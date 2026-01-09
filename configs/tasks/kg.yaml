@@ -12,6 +12,7 @@ kg-dev:
 kg-std:
   parameters:
     name: "KnowledgeGraph-std"
-    data_file: "data/knowledgegraph/std.json"
+    data_file: "data/knowledgegraph/std_filtered.json"  # 필터링된 샘플 사용 (150개 모두 DB에 존재)
     sparql_url: "http://localhost:8890/sparql"
+    parser_type: "mixed"  # MixedFormatParser 사용 (Llama용, 접두사 처리 지원)
   
