@@ -274,11 +274,14 @@ class TaskController:
                 raise HTTPException(
                     400, "Error: Task already exists with different indices"
                 )
-            for worker in self.tasks[data.name].workers.values():
-                if worker.address == data.address:
-                    worker.last_visit = time.time()
+            worker = None
+            for w in self.tasks[data.name].workers.values():
+                if w.address == data.address:
+                    w.last_visit = time.time()
+                    worker = w
                     break
-            else:
+            if worker is None:
+                # New worker, register it
                 wid = self.tasks[data.name].get_worker_id()
                 self.tasks[data.name].workers[wid] = WorkerData(
                     id_=wid,
@@ -287,10 +290,16 @@ class TaskController:
                 )
                 return
 
+        # Existing worker, check status
         if worker.status != WorkerStatus.ALIVE:
-            result = await self._sync_worker_status(data.name, worker.id)
-            if not result:
-                raise HTTPException(400, "Error: Worker status abnormal")
+            try:
+                result = await self._sync_worker_status(data.name, worker.id)
+                if not result:
+                    raise HTTPException(400, "Error: Worker status abnormal")
+            except Exception as e:
+                import traceback
+                print(f"Error in _sync_worker_status: {traceback.format_exc()}")
+                raise HTTPException(400, f"Error: Worker status sync failed: {str(e)}")
 
     async def start_sample(self, data: StartSampleRequest):
         print("starting")

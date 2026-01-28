@@ -37,9 +37,17 @@ def _start_worker(name, port, controller, definition):
             ]
         )
     else:
+        # 올바른 Python 경로 사용 (conda 환경)
+        python_path = os.environ.get("CONDA_PREFIX", "")
+        if python_path:
+            python_cmd = os.path.join(python_path, "bin", "python")
+        else:
+            # 환경변수가 없으면 agent-bench 환경 직접 사용
+            python_cmd = "/opt/anaconda3/envs/agent-bench/bin/python"
+        
         subprocess.Popen(
             [
-                "python",
+                python_cmd,
                 "-m",
                 "src.server.task_worker",
                 name,
@@ -98,12 +106,21 @@ if __name__ == "__main__":
                     ]
                 )
         else:
+            # 설정에서 컨트롤러 주소 읽기
+            if "controller" in config:
+                o = urlparse(config["controller"])
+                controller_port = str(o.port)
+                controller_url = config["controller"]
+            else:
+                controller_port = "5006"  # 기본값을 5006으로 변경
+                controller_url = f"http://localhost:{controller_port}/api"
             subprocess.Popen(
-                ["python", "-m", "src.server.task_controller", "--port", "5000"]
+                ["python", "-m", "src.server.task_controller", "--port", controller_port]
             )
         for i in range(10):
             try:
-                requests.get("http://localhost:5000/api/list_workers")
+                controller_check_url = config.get("controller", "http://localhost:5006/api")
+                requests.get(controller_check_url + "/list_workers")
                 break
             except Exception as e:
                 print("Waiting for controller to start...")

@@ -418,14 +418,14 @@ python make_nt.py
 
 # 5. 데이터 폴더 준비
 mkdir -p virtuoso_load
-mv freebase_sample_head_10M.nt virtuoso_load/
+mv freebase_dev_triples.nt virtuoso_load/
 
 # 6. Virtuoso Docker 실행
 docker run -d --name virtuoso -p 8890:8890 -p 1111:1111 -e DBA_PASSWORD=dba -v $(pwd)/virtuoso_load:/database openlink/virtuoso-opensource-7
 
 # 7. 데이터 로드
-docker cp virtuoso_load/freebase_sample_head_10M.nt virtuoso:/database/
-docker exec virtuoso isql 1111 dba dba exec="ld_dir('/database', 'freebase_sample_head_10M.nt', 'http://freebase.com');"
+docker cp virtuoso_load/freebase_dev_triples.nt virtuoso:/database/
+docker exec virtuoso isql 1111 dba dba exec="ld_dir('/database', 'freebase_dev_triples.nt', 'http://freebase.com');"
 docker exec virtuoso isql 1111 dba dba exec="rdf_loader_run();"
 docker exec virtuoso isql 1111 dba dba exec="checkpoint;"
 
