@@ -1,0 +1,30 @@
+module: src.client.agents.HTTPAgent
+parameters:
+  name: <% NAME %>
+  # OpenAI API endpoint
+  url: "https://api.openai.com/v1/chat/completions"
+  headers:
+    Content-Type: application/json
+    Authorization: "Bearer ${OPENAI_API_KEY}"
+
+  body:
+    # ⚠️ Replace with your OpenAI model name (e.g., "gpt-4", "gpt-3.5-turbo", "gpt-4o-mini")
+    model: "gpt-4o-mini"
+    temperature: 0.1
+    max_tokens: 512
+    # messages will be automatically added by prompter
+
+  prompter:
+    name: role_content_dict
+    message_key: "messages"
+    role_key: "role"
+    content_key: "content"
+    user_role: "user"
+    agent_role: "assistant"
+
+  return_format: "{response[choices][0][message][content]}"
+
+
+
+
+

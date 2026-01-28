@@ -126,35 +126,83 @@ class TaskWorker:
 
     async def start_sample(self, parameters: WorkerStartSampleRequest):
         print("job received")
-        async with self.session_lock:
-            if parameters.session_id in self.session_map:
-                raise HTTPException(status_code=400, detail="Session ID already exists")
-            print("session map:", self.session_map)
-            if len(self.session_map) >= self.task.concurrency:
-                raise HTTPException(
-                    status_code=406,
-                    detail="Sample concurrency limit reached: %d" % self.task.concurrency,
+        session = None
+        try:
+            async with self.session_lock:
+                if parameters.session_id in self.session_map:
+                    raise HTTPException(status_code=400, detail="Session ID already exists")
+                print("session map:", self.session_map)
+                if len(self.session_map) >= self.task.concurrency:
+                    raise HTTPException(
+                        status_code=406,
+                        detail="Sample concurrency limit reached: %d" % self.task.concurrency,
+                    )
+                session = Session()
+                print("session created")
+                task_executor = self.task_start_sample_wrapper(
+                    parameters.index, session, parameters.session_id
                 )
-            session = Session()
-            print("session created")
-            task_executor = self.task_start_sample_wrapper(
-                parameters.index, session, parameters.session_id
-            )
-            t = asyncio.get_event_loop().create_task(task_executor)
-            self.session_map[parameters.session_id] = RunningSampleData(
-                index=parameters.index,
-                session_id=parameters.session_id,
-                session=session,
-                task=t,
-            )
+                t = asyncio.get_event_loop().create_task(task_executor)
+                self.session_map[parameters.session_id] = RunningSampleData(
+                    index=parameters.index,
+                    session_id=parameters.session_id,
+                    session=session,
+                    task=t,
+                )
 
-        print("about to pull agent")
-        env_output = await session.controller.agent_pull()
-        print("output got")
-        return {
-            "session_id": parameters.session_id,
-            "output": env_output.dict(),
-        }
+            print("about to pull agent")
+            try:
+                # Set a timeout for agent_pull to avoid deadlock
+                env_output = await asyncio.wait_for(
+                    session.controller.agent_pull(),
+                    timeout=30.0  # 30 second timeout
+                )
+            except asyncio.TimeoutError:
+                print("agent_pull timeout - task may have failed to start")
+                # Release the signal to unblock if stuck (Semaphore doesn't have locked(), so we try to release)
+                if session:
+                    try:
+                        session.controller.agent_signal.release()
+                    except:
+                        pass
+                raise HTTPException(
+                    status_code=500, 
+                    detail="Internal Server Error: Task start timeout - task.start_sample may have failed"
+                )
+            print("output got")
+            return {
+                "session_id": parameters.session_id,
+                "output": env_output.dict(),
+            }
+        except HTTPException:
+            # Re-raise HTTPException as-is
+            raise
+        except Exception as e:
+            import traceback
+            error_msg = traceback.format_exc()
+            print(f"Error in start_sample: {error_msg}")
+            if session:
+                try:
+                    # Release agent_signal if it's waiting (try to release, ignore if already released)
+                    if hasattr(session.controller, 'agent_signal'):
+                        try:
+                            session.controller.agent_signal.release()
+                        except:
+                            pass
+                    # Clean up session if it exists
+                    async with self.session_lock:
+                        if parameters.session_id in self.session_map:
+                            del self.session_map[parameters.session_id]
+                    # Signal the controller to finish
+                    await session.controller.env_finish(TaskOutput(
+                        index=parameters.index,
+                        status=SampleStatus.TASK_ERROR,
+                        result={"error": str(e), "traceback": error_msg},
+                        history=session.history if session else [],
+                    ))
+                except Exception as cleanup_error:
+                    print(f"Error during cleanup: {cleanup_error}")
+            raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
 
     async def interact(self, parameters: InteractRequest):
         print("interacting")

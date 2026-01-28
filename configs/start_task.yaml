@@ -1,5 +1,7 @@
 definition:
   import: tasks/task_assembly.yaml
 
+controller: "http://localhost:5006/api"
+
 start:
-  kg-std: 5
+  kg-dev: 5

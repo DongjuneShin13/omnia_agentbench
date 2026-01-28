@@ -27,3 +27,7 @@ http_llm:
   parameters:
     name: "http_llm"
 
+http_llm_openai:
+  import: "./http_llm_openai.yaml"
+  parameters:
+    name: "http_llm_openai"

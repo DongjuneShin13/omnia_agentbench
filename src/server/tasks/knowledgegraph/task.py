@@ -1,10 +1,42 @@
 import sys
+import json
+import re
 from typing import List, Tuple, Dict, Any
 
 from src.server.task import Task, Session
 from src.typings import TaskSampleExecutionResult, TaskOutput, SampleIndex, AgentOutputStatus, SampleStatus
 from .api import *
 from .utils.sparql_executer import SparqlExecuter
+
+INTENT_PROMPT = """
+You are an intent classifier for a knowledge graph question answering system.
+
+Decide the FINAL operator required to answer the question.
+
+Available final operators:
+- intersection
+- count
+- argmax
+- argmin
+- none
+
+Guidelines:
+- "count" if asking for a number / how many / number of.
+- "argmax" or "argmin" if asking for most/least/longest/shortest/last.
+- "intersection" if asking for entities satisfying multiple conditions (often contains AND/both/also/same/common).
+- "none" for single-entity attribute lookup (e.g., "what position did X play?").
+
+Return ONLY valid JSON with keys:
+- final_operator: one of [intersection, count, argmax, argmin, none]
+- intent_type: one of [set_reasoning, counting, extremum, attribute_lookup]
+- confidence: a float between 0 and 1
+
+Question:
+{question}
+
+Entities (names only):
+{entities}
+"""
 
 INSTRUCTIONS = """
 You are an agent that answers questions based on the knowledge stored in a knowledge base. To achieve this, you can use the following tools to query the KB.
@@ -41,6 +73,62 @@ Once you find the answer, respond with 'Final Answer: #id', where id is the id o
 You can only take ONE action at a time!! After you get the observation from its execution, you can take another action. You can take at most 15 actions to find the answer to the question.
 """
 
+FINAL_OPS = {"intersection", "count", "argmax", "argmin", "none"}
+INTENTS = {"set_reasoning", "counting", "extremum", "attribute_lookup"}
+
+def llm_parse_intent(question: str, entities: Dict[str, str], llm) -> Dict[str, Any]:
+    prompt = INTENT_PROMPT.format(
+        question=question,
+        entities=", ".join(list(entities.keys()))
+    )
+
+    # FIX: llm이 None일 경우 기본 intent 반환
+    if llm is None:  # FIX
+        return {  # FIX
+            "intent_type": "attribute_lookup",  # FIX
+            "final_operator": "none",  # FIX
+            "confidence": 0.0,  # FIX
+        }  # FIX
+
+    # AgentBench 스타일 LLM 호출 (HTTPAgent 등)
+    history = [{"role": "user", "content": prompt}]
+    raw = llm.inference(history)  # FIX
+
+    # FIX: raw를 문자열로 안전하게 정규화 (dict/기타 타입 방어)
+    if isinstance(raw, dict):  # FIX
+        try:  # FIX
+            raw = json.dumps(raw, ensure_ascii=False)  # FIX
+        except Exception:  # FIX
+            raw = str(raw)  # FIX
+    else:  # FIX
+        raw = str(raw)  # FIX
+
+    # Gemma가 앞뒤로 텍스트를 붙일 수 있어 JSON만 추출하는 방어
+    m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+    if not m:
+        return {"intent_type": "attribute_lookup", "final_operator": "none", "confidence": 0.0}
+
+    try:
+        intent = json.loads(m.group(0))
+    except Exception:
+        return {"intent_type": "attribute_lookup", "final_operator": "none", "confidence": 0.0}
+
+    # 최소 스키마 검증/정리
+    fo = intent.get("final_operator", "none")
+    it = intent.get("intent_type", "attribute_lookup")
+    conf = intent.get("confidence", 0.5)
+
+    if fo not in FINAL_OPS:
+        fo = "none"
+    if it not in INTENTS:
+        it = "attribute_lookup"
+    try:
+        conf = float(conf)
+    except Exception:
+        conf = 0.0
+
+    return {"intent_type": it, "final_operator": fo, "confidence": conf}
+
 ONE_SHOT = [
     """Question: the bipropellant rocket engine with kerosene and gas-generator cycle is designed by who? \nEntities: [Gas-generator cycle, Kerosene]""",
     """Thought: I need to first find engines with gas-generator cycle. To achieve this, I will query the KB to find relations connected to the entity 'Gas-generator cycle' and see if any of them can help me find the answer.
@@ -74,6 +162,8 @@ class KnowledgeGraph(Task):
         self.round = round
         self.data_fn = data_file
         self.sparql_executor = SparqlExecuter(sparql_url)
+        self.llm = configs.get("llm", None)
+
 
         self.data: List[Tuple[dict, set]] = []
         self.inputs: List[dict] = []
@@ -166,11 +256,32 @@ class KnowledgeGraph(Task):
         question = data_item["question"]
         entities = data_item["entities"]
 
+        # FIX: self.llm이 None이면 intent parsing을 스킵하고 기본 intent 사용
+        if self.llm is None:  # FIX
+            intent = {  # FIX
+                "intent_type": "attribute_lookup",  # FIX
+                "final_operator": "none",  # FIX
+                "confidence": 0.0,  # FIX
+            }  # FIX
+        else:  # FIX
+            intent = llm_parse_intent(question, entities, self.llm)  # FIX
+        session.intent = intent
+
+        session.plan = {"final_operator": intent["final_operator"]}
+        if intent["final_operator"] == "none":
+            return TaskSampleExecutionResult(
+            status=SampleStatus.COMPLETED,
+            result={"predict": [], "actions": ["UNSUPPORTED_INTENT"]}
+            )
+    
+
+
         session.inject({
             "role": "user",
             "content": INSTRUCTIONS
         })
-        session.inject({"role": "agent", "content": "I've understood your instruction, start please."})
+
+
         for idx, shot in enumerate(ONE_SHOT):
             if idx % 2 == 0:
                 session.inject({"role": "user", "content": shot})
@@ -193,12 +304,25 @@ class KnowledgeGraph(Task):
 
             final_answer = re.findall(r'(?:Find|Final) Answer: #(\d+)', message)
             if final_answer:
+                required_op = session.plan["final_operator"]
+
+                # --- NEW: exit gate (final operator must be last executed action) ---
+                if not actions or not actions[-1].startswith(required_op):
+                    session.inject({
+                        "role": "user",
+                        "content": (
+                            f"You cannot finish yet. The FINAL operator must be `{required_op}`. "
+                            f"Your last executed action was `{actions[-1] if actions else 'None'}`."
+                        )
+                    })
+                    continue
+
                 try:
                     answer_variable = variables_list[int(final_answer[0])]
                 except IndexError:
                     session.inject({"role": "user", "content": "Invalid variable id! Need to recheck the action."})
-                    # print({"role": "user", "content": "Invalid variable id! Need to recheck the action."})
                     continue
+
                 answer = final_execute(answer_variable, self.sparql_executor)
                 break
             else:

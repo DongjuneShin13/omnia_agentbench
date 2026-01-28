@@ -3,7 +3,7 @@ definition:
     overwrite:
       module: src.client.TaskClient
       parameters:
-        controller_address: "http://localhost:5000/api"
+        controller_address: "http://localhost:5006/api"
     import: ../tasks/task_assembly.yaml
 
   agent:
@@ -13,7 +13,7 @@ definition:
 
 concurrency:
   task:
-    kg-std: 1
+    kg-dev: 1
   agent:
     http_llm: 1
 
@@ -21,6 +21,6 @@ assignments:
   - agent:
       - http_llm
     task:
-      - kg-std
+      - kg-dev
 
 output: "outputs/{TIMESTAMP}"
